@@ -1,0 +1,34 @@
+# ServerScope quick action examples.
+# Static commands only: shell operators and variable interpolation are rejected.
+
+[[actions]]
+id = "disk-usage-config"
+name = "Disk usage"
+description = "Show mounted filesystem disk usage."
+command = "df -h"
+timeout = 10
+
+[[actions]]
+id = "recent-journal-errors"
+name = "Recent journal errors"
+description = "Show recent error-level journal entries."
+command = "journalctl -p err -n 50 --no-pager"
+timeout = 15
+
+# Mutating examples are registered but require an explicit confirmation callback.
+# The command itself is a fixed, non-interpolated value.
+[[actions]]
+id = "package-update"
+name = "Package update"
+description = "Refresh package metadata."
+command = "apt-get update"
+timeout = 120
+mutating = true
+
+[[actions]]
+id = "docker-restart"
+name = "Docker service restart"
+description = "Restart the Docker service."
+command = "systemctl restart docker"
+timeout = 60
+mutating = true
