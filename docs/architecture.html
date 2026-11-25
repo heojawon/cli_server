@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>ServerScope 코드 아키텍처</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;600&family=Instrument+Serif&family=Noto+Sans+KR:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+      :root {
+        color-scheme: light;
+        --paper: #f5f5f5;
+        --paper-2: #fff;
+        --ink: #2d3142;
+        --muted: #656a78;
+        --soft: #777c89;
+        --rule: rgba(45, 49, 66, 0.12);
+        --rule-solid: rgba(45, 49, 66, 0.2);
+        --accent: #bf4520;
+        --accent-tint: #f8ebe6;
+        --sans: "Geist", "Noto Sans KR", "Malgun Gothic", sans-serif;
+        --mono: "Geist Mono", "Noto Sans Mono CJK KR", monospace;
+        --serif: "Instrument Serif", "Noto Serif KR", serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: var(--sans);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      main {
+        width: min(100% - 48px, 1360px);
+        margin: 0 auto;
+        padding: 48px 0 56px;
+      }
+
+      .eyebrow,
+      .meta,
+      .section-label {
+        font-family: var(--mono);
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+      }
+
+      .eyebrow {
+        margin: 0 0 12px;
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 500;
+      }
+
+      h1 {
+        margin: 0;
+        font-family: var(--serif);
+        font-size: clamp(36px, 5vw, 52px);
+        font-weight: 400;
+        letter-spacing: -0.02em;
+        line-height: 1;
+      }
+
+      .intro {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 24px;
+        margin-bottom: 28px;
+      }
+
+      .lede {
+        max-width: 700px;
+        margin: 16px 0 0;
+        color: var(--muted);
+        font-size: 15px;
+        line-height: 1.7;
+      }
+
+      .meta {
+        flex: 0 0 auto;
+        margin: 0 0 4px;
+        padding: 9px 12px;
+        border: 1px solid var(--rule-solid);
+        border-radius: 4px;
+        color: var(--muted);
+        font-size: 9px;
+      }
+
+      figure {
+        margin: 0;
+      }
+
+      .diagram-container {
+        width: 100%;
+        overflow-x: auto;
+        border: 1px solid var(--rule);
+        background: var(--paper);
+      }
+
+      svg {
+        display: block;
+        width: 100%;
+        min-width: 1280px;
+        height: auto;
+      }
+
+      .figure-caption {
+        max-width: 980px;
+        margin: 14px 0 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.7;
+      }
+
+      .module-notes {
+        display: grid;
+        grid-template-columns: 0.9fr 1.1fr 1fr;
+        gap: 0;
+        margin-top: 40px;
+        border-top: 1px solid var(--rule-solid);
+        border-bottom: 1px solid var(--rule-solid);
+      }
+
+      .module-notes article {
+        padding: 20px 24px 22px 0;
+      }
+
+      .module-notes article + article {
+        padding-left: 24px;
+        border-left: 1px solid var(--rule);
+      }
+
+      .section-label {
+        margin: 0 0 10px;
+        color: var(--accent);
+        font-size: 9px;
+        font-weight: 500;
+      }
+
+      .module-notes h2 {
+        margin: 0 0 8px;
+        font-size: 16px;
+        font-weight: 600;
+      }
+
+      .module-notes p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.75;
+      }
+
+      code {
+        color: var(--ink);
+        font-family: var(--mono);
+        font-size: 0.92em;
+      }
+
+      @media (max-width: 720px) {
+        main {
+          width: min(100% - 32px, 1360px);
+          padding-top: 32px;
+        }
+
+        .intro {
+          align-items: flex-start;
+          flex-direction: column;
+          gap: 16px;
+        }
+
+        .module-notes {
+          grid-template-columns: 1fr;
+        }
+
+        .module-notes article,
+        .module-notes article + article {
+          padding: 18px 0;
+          border-left: 0;
+        }
+
+        .module-notes article + article {
+          border-top: 1px solid var(--rule);
+        }
+      }
+
+      @media print {
+        .diagram-container {
+          overflow-x: visible;
+        }
+
+        svg {
+          min-width: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="intro">
+        <div>
+          <p class="eyebrow">ServerScope · Architecture</p>
+          <h1>코드 구조 한눈에 보기</h1>
+          <p class="lede">
+            Python CLI가 SSH를 통해 Linux 서버 정보를 수집하고, 스냅샷을 모니터링·진단 경로와
+            터미널 화면으로 전달하는 흐름입니다.
+          </p>
+        </div>
+        <p class="meta">Python 3.12+ &nbsp;·&nbsp; SSH 기반 수집</p>
+      </header>
+
+      <figure aria-labelledby="architecture-caption">
+        <div class="diagram-container" tabindex="0" aria-label="가로로 스크롤할 수 있는 아키텍처 다이어그램">
+          <svg viewBox="0 0 1280 720" role="img" aria-labelledby="serverscope-title serverscope-desc">
+            <title id="serverscope-title">ServerScope 코드 아키텍처</title>
+            <desc id="serverscope-desc">설정과 CLI 명령이 재사용 가능한 SSH 연결로 Linux 수집기를 호출하고, 수집 결과가 모델과 모니터링·이력 처리 후 Rich 터미널 화면에 표시됩니다.</desc>
+            <defs>
+              <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                <polygon points="0 0, 8 3, 0 6" fill="#777c89"/>
+              </marker>
+              <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                <polygon points="0 0, 8 3, 0 6" fill="#bf4520"/>
+              </marker>
+              <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                <polygon points="0 0, 8 3, 0 6" fill="#47758a"/>
+              </marker>
+            </defs>
+            <rect width="1280" height="720" fill="#f5f5f5"/>
+
+            <!-- 모듈 경계는 저장소 설정, 원격 연결/수집, 결과 처리 계층을 구분합니다. -->
+            <g fill="rgba(45, 49, 66, 0.025)" stroke="rgba(45, 49, 66, 0.12)" stroke-width="1">
+              <rect x="40" y="96" width="180" height="356" rx="8"/>
+              <rect x="244" y="264" width="390" height="168" rx="8"/>
+              <rect x="644" y="264" width="600" height="168" rx="8"/>
+            </g>
+            <g fill="#777c89" font-family="'Geist Mono', 'Noto Sans Mono CJK KR', monospace" font-size="8" letter-spacing="1.1">
+              <text x="54" y="114">LOCAL CONFIG &amp; CLI</text>
+              <text x="258" y="282">REMOTE ACCESS</text>
+              <text x="658" y="282">DATA &amp; PRESENTATION</text>
+            </g>
+
+            <!-- 설정은 명령 처리에 필요한 서버 프로필을 제공합니다. -->
+            <!-- 명령은 SSH 실행기를 통해 원격 명령을 호출하고 수집 결과를 후속 계층으로 전달합니다. -->
+            <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M130 220 V300" stroke="#777c89" stroke-width="1.3" marker-end="url(#arrow)"/>
+              <path d="M204 348 H262" stroke="#bf4520" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+              <path d="M410 348 H468" stroke="#777c89" stroke-width="1.3" marker-end="url(#arrow)"/>
+              <path d="M616 348 H674" stroke="#777c89" stroke-width="1.3" marker-end="url(#arrow)"/>
+              <path d="M822 348 H880" stroke="#777c89" stroke-width="1.3" marker-end="url(#arrow)"/>
+              <path d="M1028 348 H1086" stroke="#777c89" stroke-width="1.3" marker-end="url(#arrow)"/>
+            </g>
+
+            <!-- 라벨은 각 연결선의 종단 사이 여백에 놓아 선을 가리지 않습니다. -->
+            <g font-family="'Geist Mono', 'Noto Sans Mono CJK KR', monospace" font-size="8" fill="#656a78" text-anchor="middle" letter-spacing="0.35">
+              <rect x="140" y="252" width="52" height="14" rx="2" fill="#f5f5f5"/>
+              <text x="166" y="262">PROFILE</text>
+              <rect x="209" y="327" width="48" height="14" rx="2" fill="#f5f5f5"/>
+              <text x="233" y="337" fill="#bf4520">SSH</text>
+              <rect x="415" y="327" width="48" height="14" rx="2" fill="#f5f5f5"/>
+              <text x="439" y="337">CMD</text>
+              <rect x="621" y="327" width="48" height="14" rx="2" fill="#f5f5f5"/>
+              <text x="645" y="337">DATA</text>
+              <rect x="827" y="327" width="48" height="14" rx="2" fill="#f5f5f5"/>
+              <text x="851" y="337">ANALYZE</text>
+              <rect x="1033" y="327" width="48" height="14" rx="2" fill="#f5f5f5"/>
+              <text x="1057" y="337">RENDER</text>
+            </g>
+
+            <!-- 각 노드의 태그와 경로는 실제 패키지 경계를 가리킵니다. -->
+            <g font-family="'Noto Sans KR', 'Malgun Gothic', sans-serif" text-anchor="middle">
+              <g>
+                <rect x="56" y="132" width="148" height="88" rx="6" fill="#fff"/>
+                <rect x="56" y="132" width="148" height="88" rx="6" fill="none" stroke="rgba(45, 49, 66, 0.2)" stroke-width="1"/>
+                <rect x="68" y="142" width="50" height="14" rx="2" fill="none" stroke="rgba(45, 49, 66, 0.3)" stroke-width="0.8"/>
+                <text x="93" y="152" fill="#656a78" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">CONFIG</text>
+                <text x="130" y="179" fill="#2d3142" font-size="12" font-weight="600">프로필·설정</text>
+                <text x="130" y="198" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">core/config.py · models.py</text>
+              </g>
+              <g>
+                <rect x="56" y="300" width="148" height="96" rx="6" fill="#fff"/>
+                <rect x="56" y="300" width="148" height="96" rx="6" fill="none" stroke="rgba(45, 49, 66, 0.2)" stroke-width="1"/>
+                <rect x="68" y="310" width="54" height="14" rx="2" fill="none" stroke="rgba(45, 49, 66, 0.3)" stroke-width="0.8"/>
+                <text x="95" y="320" fill="#656a78" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">COMMAND</text>
+                <text x="130" y="354" fill="#2d3142" font-size="12" font-weight="600">CLI 명령</text>
+                <text x="130" y="376" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">cli.py · Typer</text>
+              </g>
+              <g>
+                <rect x="262" y="300" width="148" height="96" rx="6" fill="#f8ebe6"/>
+                <rect x="262" y="300" width="148" height="96" rx="6" fill="none" stroke="#bf4520" stroke-width="1.2"/>
+                <rect x="274" y="310" width="36" height="14" rx="2" fill="none" stroke="rgba(191, 69, 32, 0.55)" stroke-width="0.8"/>
+                <text x="292" y="320" fill="#bf4520" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">SSH</text>
+                <text x="336" y="354" fill="#2d3142" font-size="12" font-weight="600">SSH 실행기</text>
+                <text x="336" y="376" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">executor · manager</text>
+              </g>
+              <g>
+                <rect x="468" y="300" width="148" height="96" rx="6" fill="#fff"/>
+                <rect x="468" y="300" width="148" height="96" rx="6" fill="none" stroke="rgba(45, 49, 66, 0.2)" stroke-width="1"/>
+                <rect x="480" y="310" width="60" height="14" rx="2" fill="none" stroke="rgba(45, 49, 66, 0.3)" stroke-width="0.8"/>
+                <text x="510" y="320" fill="#656a78" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">COLLECT</text>
+                <text x="542" y="354" fill="#2d3142" font-size="12" font-weight="600">Linux 수집기</text>
+                <text x="542" y="376" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">collectors/*</text>
+              </g>
+              <g>
+                <rect x="674" y="300" width="148" height="96" rx="6" fill="#fff"/>
+                <rect x="674" y="300" width="148" height="96" rx="6" fill="none" stroke="rgba(45, 49, 66, 0.2)" stroke-width="1"/>
+                <rect x="686" y="310" width="48" height="14" rx="2" fill="none" stroke="rgba(45, 49, 66, 0.3)" stroke-width="0.8"/>
+                <text x="710" y="320" fill="#656a78" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">MODEL</text>
+                <text x="748" y="354" fill="#2d3142" font-size="12" font-weight="600">데이터 모델</text>
+                <text x="748" y="376" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">core/models.py</text>
+              </g>
+              <g>
+                <rect x="880" y="300" width="148" height="96" rx="6" fill="#fff"/>
+                <rect x="880" y="300" width="148" height="96" rx="6" fill="none" stroke="rgba(45, 49, 66, 0.2)" stroke-width="1"/>
+                <rect x="892" y="310" width="68" height="14" rx="2" fill="none" stroke="rgba(45, 49, 66, 0.3)" stroke-width="0.8"/>
+                <text x="926" y="320" fill="#656a78" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">MONITOR</text>
+                <text x="954" y="354" fill="#2d3142" font-size="12" font-weight="600">분석·이력</text>
+                <text x="954" y="376" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">alerts · diagnosis</text>
+              </g>
+              <g>
+                <rect x="1086" y="300" width="148" height="96" rx="6" fill="#fff"/>
+                <rect x="1086" y="300" width="148" height="96" rx="6" fill="none" stroke="rgba(45, 49, 66, 0.2)" stroke-width="1"/>
+                <rect x="1098" y="310" width="56" height="14" rx="2" fill="none" stroke="rgba(45, 49, 66, 0.3)" stroke-width="0.8"/>
+                <text x="1126" y="320" fill="#656a78" font-family="'Geist Mono', monospace" font-size="7" letter-spacing="0.45">OUTPUT</text>
+                <text x="1160" y="354" fill="#2d3142" font-size="12" font-weight="600">터미널 UI</text>
+                <text x="1160" y="376" fill="#656a78" font-family="'Geist Mono', monospace" font-size="9">ui/dashboard.py</text>
+              </g>
+            </g>
+
+            <!-- 범례는 흐름선 두 종류만 설명하며 노드 영역과 분리되어 있습니다. -->
+            <line x1="40" y1="568" x2="1240" y2="568" stroke="rgba(45, 49, 66, 0.12)" stroke-width="1"/>
+            <text x="48" y="604" fill="#777c89" font-family="'Geist Mono', monospace" font-size="8" letter-spacing="1.1">LEGEND</text>
+            <path d="M154 600 H194" fill="none" stroke="#777c89" stroke-width="1.3" marker-end="url(#arrow)"/>
+            <text x="210" y="604" fill="#656a78" font-family="'Noto Sans KR', sans-serif" font-size="10">데이터 흐름</text>
+            <path d="M372 600 H412" fill="none" stroke="#bf4520" stroke-width="1.6" marker-end="url(#arrow-accent)"/>
+            <text x="428" y="604" fill="#656a78" font-family="'Noto Sans KR', sans-serif" font-size="10">주요 SSH 연결</text>
+          </svg>
+        </div>
+        <figcaption class="figure-caption" id="architecture-caption">
+          설정과 명령 처리는 로컬에서 수행됩니다. SSH 실행기가 연결을 재사용해 표준 Linux 도구를 호출하고,
+          수집 결과는 공통 모델을 거쳐 모니터링 및 화면 표시 계층으로 이어집니다.
+        </figcaption>
+      </figure>
+
+      <section class="module-notes" aria-label="주요 모듈 설명">
+        <article>
+          <p class="section-label">01 · 연결</p>
+          <h2>CLI와 SSH</h2>
+          <p>
+            <code>cli.py</code>가 명령과 설정을 조율합니다. <code>SSHExecutor</code>와
+            <code>SSHConnectionManager</code>는 원격 명령 실행과 연결 재사용을 담당합니다.
+          </p>
+        </article>
+        <article>
+          <p class="section-label">02 · 수집과 데이터</p>
+          <h2>Linux 수집기와 모델</h2>
+          <p>
+            <code>collectors/</code>의 시스템 수집기는 CPU·메모리·디스크·네트워크 결과를 모읍니다.
+            프로세스, 서비스, 하드웨어, Docker 수집기도 같은 SSH 실행 경로를 사용합니다.
+          </p>
+        </article>
+        <article>
+          <p class="section-label">03 · 결과 활용</p>
+          <h2>진단, 이력, 터미널</h2>
+          <p>
+            <code>monitoring/</code>은 경고·진단과 제한된 로컬 이력을 관리하고,
+            <code>ui/dashboard.py</code>가 Rich 화면에 수집 결과와 요약을 표시합니다.
+          </p>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>
