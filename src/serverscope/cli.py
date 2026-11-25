@@ -534,6 +534,7 @@ def monitor(
     if refresh <= 0:
         console.print("[error]Refresh interval must be greater than zero.[/]")
         raise typer.Exit(code=2)
+    # Sharing one executor lets the collectors reuse the same SSH connection.
     executor = _executor(profile, settings)
     collector = SystemCollector(executor)
     process_collector = ProcessCollector(executor, limit=5)
@@ -602,6 +603,7 @@ def monitor(
             SensorCollector(executor).collect(),
         )
         now = asyncio.get_running_loop().time()
+        # Service inventory changes slowly, so refresh it less often than live telemetry.
         if service_snapshot is None or now - service_sampled_at >= 30:
             service_snapshot = await service_collector.collect()
             service_sampled_at = now

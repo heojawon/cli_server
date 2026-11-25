@@ -81,7 +81,7 @@ class SSHConnectionManager:
             if client_key is not None:
                 kwargs["client_keys"] = [client_key]
             if password_callback is not None:
-                kwargs["password_cb"] = password_callback
+                kwargs["password"] = password_callback
             kwargs["connect_timeout"] = connect_timeout
             kwargs["keepalive_interval"] = keepalive_interval
 

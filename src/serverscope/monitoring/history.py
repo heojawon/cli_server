@@ -150,6 +150,7 @@ class MetricHistory:
         )
         temporary_path: Path | None = None
         try:
+            # Keep the replacement beside the history file so os.replace stays atomic.
             with NamedTemporaryFile(
                 "w",
                 encoding="utf-8",

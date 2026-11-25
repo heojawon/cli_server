@@ -4,7 +4,12 @@ ServerScope is a Python 3.12+ CLI for managing and monitoring multiple Linux
 servers over SSH. It collects information through standard remote commands; no
 monitoring agent is installed on managed hosts.
 
-## Install
+# Requirements
+
+- Python 3.12 or later
+- uv 0.9.18 or later
+
+# Start
 
 ```bash
 uv sync --extra dev

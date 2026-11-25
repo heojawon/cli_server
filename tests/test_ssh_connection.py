@@ -78,8 +78,8 @@ async def test_password_callback_is_passed_without_password_storage(monkeypatch)
     await manager.connect("host", password_callback=password_callback)
     kwargs = connect.await_args.kwargs
 
-    assert kwargs["password_cb"] is password_callback
-    assert "password" not in kwargs
+    assert kwargs["password"] is password_callback
+    assert "password_cb" not in kwargs
     await manager.close()
 
 
