@@ -81,3 +81,10 @@ uv run ruff check .
 
 All collection and SSH behavior has offline unit coverage. Connecting to an
 actual host requires an authorized SSH profile and a reachable server.
+
+## Documentation
+
+See the [user guide](docs/user-guide.md) for detailed usage, the
+[architecture](docs/architecture.md) and [development guide](docs/development.md)
+for code-focused documentation, or the [documentation index](docs/README.md)
+for the complete guide list.
