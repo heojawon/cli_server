@@ -373,7 +373,11 @@ def _run_remote[T](
 def _action_registry(ctx: typer.Context) -> ActionRegistry:
     action_path = ctx.obj.get("actions_file")
     if action_path is None:
-        action_path = Path(__file__).resolve().parents[2] / "config" / "actions.toml"
+        bundle_root = getattr(sys, "_MEIPASS", None)
+        if bundle_root is not None:
+            action_path = Path(bundle_root) / "config" / "actions.toml"
+        else:
+            action_path = Path(__file__).resolve().parents[2] / "config" / "actions.toml"
     if action_path.exists():
         return ActionRegistry.load(action_path)
     if ctx.obj.get("actions_file") is not None:

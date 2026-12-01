@@ -49,6 +49,22 @@ def test_no_argument_launches_keyboard_menu() -> None:
     assert "SERVERSCOPE / CONTROL CENTER" in result.output
 
 
+def test_default_actions_load_from_bundled_resource(tmp_path, monkeypatch) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "actions.toml").write_text(
+        '[[actions]]\nid = "bundled-check"\nname = "Bundled check"\n'
+        'description = "Verify bundled action data."\ncommand = "hostname"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("serverscope.cli.sys._MEIPASS", str(tmp_path), raising=False)
+
+    result = runner.invoke(app, ["action", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert "bundled-check" in result.output
+
+
 def test_monitor_all_reuses_and_closes_each_server_executor(tmp_path) -> None:
     config = tmp_path / "servers.toml"
     settings = Settings(

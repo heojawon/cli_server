@@ -10,6 +10,19 @@ directly to servers and does not install a monitoring agent.
 - `uv`
 - SSH access to the Linux hosts you manage
 
+For a standalone Windows executable, build it from the repository on Windows:
+
+```powershell
+.\scripts\build.ps1
+.\dist\serverscope.exe --help
+```
+
+The executable includes its Python dependencies and default quick actions;
+Python is not needed to run it. Per-user settings are still created in the
+normal configuration directory, and `--config` and `--actions` accept external
+TOML files. PyInstaller output is specific to the operating system where it is
+built.
+
 From the project directory, install the application and its development
 dependencies:
 

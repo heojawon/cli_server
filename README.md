@@ -9,6 +9,7 @@ monitoring agent is installed on managed hosts.
 
 - Python 3.12 or later
 - uv 0.9.18 or later
+- For the standalone Windows executable build: Windows and uv
 
 # Start
 
@@ -16,6 +17,19 @@ monitoring agent is installed on managed hosts.
 uv sync --extra dev
 uv run serverscope --help
 ```
+
+To build a standalone Windows command-line executable that does not require
+Python on the target machine:
+
+```powershell
+.\scripts\build.ps1
+.\dist\serverscope.exe --help
+```
+
+The executable bundles the default quick actions. Settings and server profiles
+remain in the user's configuration directory; optional custom actions can be
+provided with `--actions PATH`. PyInstaller builds are platform-specific, so
+run the build script on Windows for a Windows executable.
 
 Running `serverscope` with no arguments opens the interactive control-center
 menu. `config/settings.toml` and `config/actions.toml` are example files; user
