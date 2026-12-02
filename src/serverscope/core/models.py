@@ -63,6 +63,46 @@ class SSHSettings(_CoreModel):
     max_retries: int = Field(default=2, ge=0)
 
 
+class MinecraftSettings(_CoreModel):
+    """Minecraft connection settings without storing RCON secrets."""
+
+    host: str | None = None
+    status_port: int = Field(default=25565, ge=1, le=65535)
+    rcon_port: int = Field(default=25575, ge=1, le=65535)
+    timeout: float = Field(default=5.0, gt=0)
+    rcon_password_env: str | None = None
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("host must not be blank")
+        if any(character.isspace() or ord(character) < 0x20 for character in value):
+            raise ValueError("host must not contain whitespace or control characters")
+        if any(character in value for character in "@/\\"):
+            raise ValueError("host must be a hostname or IP address, not a path or URL")
+        return value
+
+    @field_validator("rcon_password_env")
+    @classmethod
+    def validate_rcon_password_env(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("RCON password environment variable name must not be blank")
+        if not (
+            value[0].isalpha() or value[0] == "_"
+        ) or not all(character.isalnum() or character == "_" for character in value):
+            raise ValueError(
+                "RCON password environment variable name must be a valid environment variable name"
+            )
+        return value
+
+
 class MonitoringSettings(_CoreModel):
     enabled: bool = True
     interval_seconds: int = Field(default=60, gt=0)
@@ -102,6 +142,7 @@ class MonitoringSettings(_CoreModel):
 class Settings(_CoreModel):
     general: GeneralSettings = Field(default_factory=GeneralSettings)
     ssh: SSHSettings = Field(default_factory=SSHSettings)
+    minecraft: MinecraftSettings = Field(default_factory=MinecraftSettings)
     monitoring: MonitoringSettings = Field(default_factory=MonitoringSettings)
     servers: dict[str, ServerProfile] = Field(default_factory=dict)
 

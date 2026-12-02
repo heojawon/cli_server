@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+import re
 import shutil
 import sys
 from collections.abc import Awaitable, Callable
@@ -46,6 +48,20 @@ from serverscope.connection.ssh import SSHConnectionError, SSHProfile
 from serverscope.core.config import default_config_path, load_settings, save_settings
 from serverscope.core.exceptions import ConfigError
 from serverscope.core.models import AuthMethod, ServerProfile, Settings
+from serverscope.minecraft.rcon import (
+    MinecraftRCONAuthenticationError,
+    MinecraftRCONClient,
+    MinecraftRCONError,
+    MinecraftRCONMalformedPacketError,
+    MinecraftRCONTimeoutError,
+    MinecraftRCONUnreachableError,
+)
+from serverscope.minecraft.status import (
+    MinecraftMalformedPayloadError,
+    MinecraftTimeoutError,
+    MinecraftUnreachableError,
+    query_minecraft_status,
+)
 from serverscope.monitoring.alerts import AlertEngine, AlertRule, Severity
 from serverscope.monitoring.diagnosis import DiagnosisEngine, metrics_from_snapshot
 from serverscope.monitoring.history import MetricHistory
@@ -68,12 +84,18 @@ action_app = typer.Typer(help="Run configured quick actions.", no_args_is_help=T
 network_app = typer.Typer(
     help="Inspect network interfaces, sockets, and routes.", no_args_is_help=True
 )
+minecraft_app = typer.Typer(help="Query a configured Minecraft server.", no_args_is_help=True)
+minecraft_whitelist_app = typer.Typer(
+    help="Manage the Minecraft whitelist.", no_args_is_help=True
+)
+minecraft_app.add_typer(minecraft_whitelist_app, name="whitelist")
 app.add_typer(server_app, name="server")
 app.add_typer(process_app, name="process")
 app.add_typer(service_app, name="service")
 app.add_typer(docker_app, name="docker")
 app.add_typer(action_app, name="action")
 app.add_typer(network_app, name="network")
+app.add_typer(minecraft_app, name="minecraft")
 
 console = Console(theme=THEME)
 
@@ -94,15 +116,31 @@ def configure(
     ctx.obj["config_file"] = config_file
     ctx.obj["actions_file"] = actions_file
     if ctx.invoked_subcommand is None:
-        interactive_menu(ctx)
+        try:
+            interactive_menu(ctx)
+        except KeyboardInterrupt:
+            console.print("\n[muted]Exit requested. Goodbye.[/] ")
+        except EOFError:
+            console.print("\n[muted]Input closed. Goodbye.[/] ")
 
 
 def _load_settings(ctx: typer.Context, *, creating: bool = False) -> Settings:
     config_file: Path | None = ctx.obj.get("config_file")
+    explicit_config = config_file is not None
     try:
+        if config_file is None:
+            config_file = default_config_path()
+            if not config_file.exists():
+                settings = Settings()
+                save_settings(settings, config_file)
+                console.print(
+                    "[muted]Created default configuration: "
+                    f"{safe_terminal_text(str(config_file))}[/]"
+                )
+                return settings
         return load_settings(config_file)
     except ConfigError as error:
-        if creating and config_file is not None and not config_file.exists():
+        if creating and explicit_config and config_file is not None and not config_file.exists():
             return Settings()
         console.print(f"[error]{error}[/]")
         raise typer.Exit(code=2) from error
@@ -165,6 +203,10 @@ def add_server(
         updated = Settings.model_validate(
             {
                 **settings.model_dump(mode="python"),
+                "general": {
+                    **settings.general.model_dump(mode="python"),
+                    "default_server": settings.general.default_server or profile.alias,
+                },
                 "servers": {**settings.servers, profile.alias: profile},
             }
         )
@@ -320,6 +362,8 @@ def shell(ctx: typer.Context, server: Annotated[str, typer.Argument()]) -> None:
 
     try:
         exit_status = asyncio.run(open_shell())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        return
     except SSHConnectionError as error:
         console.print(f"[error]Interactive SSH failed: {error}[/]")
         raise typer.Exit(code=1) from error
@@ -365,6 +409,9 @@ def _run_remote[T](
 
     try:
         return asyncio.run(run())
+    except (KeyboardInterrupt, asyncio.CancelledError) as error:
+        console.print("[muted]Remote operation interrupted.[/]")
+        raise typer.Exit(code=130) from error
     except SSHConnectionError as error:
         console.print(f"[error]SSH operation failed: {error}[/]")
         raise typer.Exit(code=1) from error
@@ -440,19 +487,11 @@ def exec(
         raise typer.Abort()
     profile = _profile(ctx, server)
     settings = _load_settings(ctx)
-    executor = _executor(profile, settings)
-
-    async def execute() -> object:
-        try:
-            return await executor.run(command, timeout=settings.ssh.command_timeout)
-        finally:
-            await executor.close()
-
-    try:
-        result = asyncio.run(execute())
-    except SSHConnectionError as error:
-        console.print(f"[error]SSH command failed: {error}[/]")
-        raise typer.Exit(code=1) from error
+    result = _run_remote(
+        ctx,
+        profile,
+        lambda executor: executor.run(command, timeout=settings.ssh.command_timeout),
+    )
     if result.stdout:
         safe_stdout = safe_terminal_text(result.stdout)
         console.print(Text(safe_stdout), end="" if safe_stdout.endswith("\n") else "\n")
@@ -689,7 +728,7 @@ def monitor(
 
     try:
         asyncio.run(watch())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     except SSHConnectionError as error:
         console.print(f"[error]SSH monitoring failed: {error}[/]")
@@ -808,12 +847,12 @@ def monitor_all(
         finally:
             await asyncio.gather(
                 *(executor.close() for _, executor, _ in states.values()),
-                return_exceptions=False,
+                return_exceptions=True,
             )
 
     try:
         asyncio.run(watch())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         pass
 
 
@@ -1414,6 +1453,367 @@ def run_action(
         raise typer.Exit(code=result.exit_status)
 
 
+_MINECRAFT_PLAYER_RE = re.compile(r"[A-Za-z0-9_]{3,16}\Z")
+
+
+def _minecraft_rcon_password(ctx: typer.Context) -> str | None:
+    minecraft = _load_settings(ctx).minecraft
+    env_name = minecraft.rcon_password_env
+    if env_name is None or not env_name.strip():
+        console.print(
+            "[error]Minecraft RCON password environment variable is not configured. "
+            "Set [minecraft] rcon_password_env in the ServerScope configuration.[/] "
+        )
+        return None
+    env_name = env_name.strip()
+    password = os.environ.get(env_name)
+    if not password:
+        console.print(
+            f"[error]Environment variable '{safe_terminal_text(env_name)}' is unset or empty. "
+            f"Set it to the Minecraft server RCON password, then retry.[/] "
+        )
+        return None
+    return password
+
+
+def _validate_minecraft_player(name: str) -> str | None:
+    if not _MINECRAFT_PLAYER_RE.fullmatch(name):
+        console.print(
+            "[error]Invalid Minecraft player name. "
+            "Use 3-16 ASCII letters, digits, or underscores.[/] "
+        )
+        return None
+    return name
+
+
+def _print_minecraft_rcon_error(error: Exception) -> None:
+    if isinstance(error, MinecraftRCONAuthenticationError):
+        console.print(
+            "[error]Minecraft RCON authentication failed. "
+            "Check the configured password.[/] "
+        )
+    elif isinstance(error, MinecraftRCONTimeoutError):
+        console.print("[error]Minecraft RCON command timed out.[/] ")
+    elif isinstance(error, MinecraftRCONUnreachableError):
+        console.print("[error]Cannot reach the Minecraft RCON server.[/] ")
+    elif isinstance(error, MinecraftRCONMalformedPacketError):
+        console.print("[error]Malformed Minecraft RCON response.[/] ")
+    elif isinstance(error, MinecraftRCONError):
+        console.print("[error]Minecraft RCON operation failed.[/] ")
+    else:
+        console.print("[error]Minecraft RCON operation failed.[/] ")
+    raise typer.Exit(code=1) from error
+
+
+async def _execute_minecraft_rcon(
+    host: str,
+    port: int,
+    password: str,
+    timeout: float,
+    command: str,
+) -> str:
+    client = MinecraftRCONClient(
+        host,
+        port=port,
+        password=password,
+        timeout=timeout,
+    )
+    try:
+        await client.connect()
+        return await client.execute(command)
+    finally:
+        await client.close()
+
+
+def _run_minecraft_rcon(ctx: typer.Context, command: str) -> str | None:
+    settings = _load_settings(ctx)
+    minecraft = settings.minecraft
+    if not minecraft.host:
+        console.print(
+            "[error]Minecraft host is not configured. "
+            "Set [minecraft] host in the ServerScope configuration.[/] "
+        )
+        raise typer.Exit(code=2)
+    password = _minecraft_rcon_password(ctx)
+    if password is None:
+        raise typer.Exit(code=2)
+    try:
+        return asyncio.run(
+            _execute_minecraft_rcon(
+                minecraft.host,
+                minecraft.rcon_port,
+                password,
+                minecraft.timeout,
+                command,
+            )
+        )
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        raise typer.Exit(code=0)
+    except (MinecraftRCONError, ValueError) as error:
+        _print_minecraft_rcon_error(error)
+    return None
+
+
+@minecraft_app.command("command")
+def minecraft_command(ctx: typer.Context, command: str) -> None:
+    """Run one server command through authenticated RCON."""
+    if not command or not command.strip():
+        console.print("[error]Minecraft RCON command must not be blank.[/] ")
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, command.strip())
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("console")
+def minecraft_console(ctx: typer.Context) -> None:
+    """Run an interactive RCON console; enter quit, q, or 0 to exit."""
+    settings = _load_settings(ctx)
+    minecraft = settings.minecraft
+    if not minecraft.host:
+        console.print(
+            "[error]Minecraft host is not configured. "
+            "Set [minecraft] host in the ServerScope configuration.[/] "
+        )
+        raise typer.Exit(code=2)
+    password = _minecraft_rcon_password(ctx)
+    if password is None:
+        raise typer.Exit(code=2)
+
+    async def run_console() -> None:
+        client = MinecraftRCONClient(
+            minecraft.host,
+            port=minecraft.rcon_port,
+            password=password,
+            timeout=minecraft.timeout,
+        )
+        try:
+            await client.connect()
+            while True:
+                try:
+                    command = Prompt.ask("minecraft>")
+                except (KeyboardInterrupt, EOFError):
+                    console.print("[muted]Console closed.[/] ")
+                    return
+                command = command.strip()
+                if command.lower() in {"quit", "q", "0"}:
+                    console.print("[muted]Console closed.[/] ")
+                    return
+                if not command:
+                    continue
+                response = await client.execute(command)
+                if response:
+                    console.print(Text(safe_terminal_text(response)))
+        finally:
+            await client.close()
+
+    try:
+        asyncio.run(run_console())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        console.print("[muted]Console closed.[/] ")
+    except (MinecraftRCONError, ValueError) as error:
+        _print_minecraft_rcon_error(error)
+
+
+@minecraft_app.command("kick")
+def minecraft_kick(
+    ctx: typer.Context,
+    name: str,
+    reason: Annotated[str | None, typer.Argument(help="Optional kick reason.")] = None,
+) -> None:
+    """Kick a player."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    if reason is not None:
+        reason = reason.strip()
+        if not reason or any(ord(character) < 0x20 for character in reason):
+            console.print("[error]Kick reason must not be blank or contain control characters.[/] ")
+            raise typer.Exit(code=2)
+    command = f"kick {name}" + (f" {reason}" if reason else "")
+    response = _run_minecraft_rcon(ctx, command)
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("ban")
+def minecraft_ban(ctx: typer.Context, name: str) -> None:
+    """Ban a player."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, f"ban {name}")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("unban")
+@minecraft_app.command("pardon")
+def minecraft_unban(ctx: typer.Context, name: str) -> None:
+    """Remove a player's ban."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, f"pardon {name}")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("op")
+def minecraft_op(ctx: typer.Context, name: str) -> None:
+    """Grant operator status."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, f"op {name}")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("deop")
+def minecraft_deop(ctx: typer.Context, name: str) -> None:
+    """Remove operator status."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, f"deop {name}")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_whitelist_app.command("add")
+def minecraft_whitelist_add(ctx: typer.Context, name: str) -> None:
+    """Add a player to the whitelist."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, f"whitelist add {name}")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_whitelist_app.command("remove")
+def minecraft_whitelist_remove(ctx: typer.Context, name: str) -> None:
+    """Remove a player from the whitelist."""
+    name = _validate_minecraft_player(name) or ""
+    if not name:
+        raise typer.Exit(code=2)
+    response = _run_minecraft_rcon(ctx, f"whitelist remove {name}")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_whitelist_app.command("list")
+def minecraft_whitelist_list(ctx: typer.Context) -> None:
+    """List whitelisted players."""
+    response = _run_minecraft_rcon(ctx, "whitelist list")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("save-all")
+def minecraft_save_all(ctx: typer.Context) -> None:
+    """Save all Minecraft worlds."""
+    response = _run_minecraft_rcon(ctx, "save-all")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("stop")
+def minecraft_stop(
+    ctx: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation.")] = False,
+) -> None:
+    """Stop the Minecraft server after confirmation."""
+    if not yes and not typer.confirm("Stop the configured Minecraft server?"):
+        console.print("[muted]Minecraft server stop cancelled.[/] ")
+        raise typer.Exit(code=0)
+    response = _run_minecraft_rcon(ctx, "stop")
+    if response:
+        console.print(Text(safe_terminal_text(response)))
+
+
+@minecraft_app.command("status")
+def minecraft_status(ctx: typer.Context) -> None:
+    """Show configured Minecraft Java Edition server status."""
+    settings = _load_settings(ctx)
+    minecraft = settings.minecraft
+    if not minecraft.host:
+        console.print(
+            "[error]Minecraft host is not configured. "
+            "Set [minecraft] host in the ServerScope configuration.[/]"
+        )
+        raise typer.Exit(code=2)
+
+    try:
+        status = asyncio.run(
+            query_minecraft_status(
+                minecraft.host,
+                minecraft.status_port,
+                minecraft.timeout,
+            )
+        )
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        return
+    except MinecraftTimeoutError as error:
+        console.print(f"[error]Minecraft status query timed out: {error}[/]")
+        raise typer.Exit(code=1) from error
+    except MinecraftUnreachableError as error:
+        console.print(f"[error]Cannot reach Minecraft server: {error}[/]")
+        raise typer.Exit(code=1) from error
+    except MinecraftMalformedPayloadError as error:
+        console.print(f"[error]Malformed Minecraft status response: {error}[/]")
+        raise typer.Exit(code=1) from error
+    except ValueError as error:
+        console.print(f"[error]Invalid Minecraft status configuration: {error}[/]")
+        raise typer.Exit(code=1) from error
+
+    table = Table(title=f"MINECRAFT STATUS / {minecraft.host}", box=box.ROUNDED)
+    table.add_column("PLAYERS", style="accent")
+    table.add_column("VALUE")
+    table.add_row("Online", str(status.online))
+    table.add_row("Maximum", str(status.max))
+    if status.players:
+        table.add_row("Sample", ", ".join(safe_terminal_text(name) for name in status.players))
+    console.print(table)
+
+
+def _render_main_dashboard(ctx: typer.Context) -> None:
+    settings = _load_settings(ctx)
+    preferred = settings.general.default_server
+    if preferred in settings.servers:
+        primary_ssh = settings.servers[preferred]
+    elif settings.servers:
+        primary_ssh = min(settings.servers.values(), key=lambda item: item.alias.casefold())
+    else:
+        primary_ssh = None
+
+    overview = Table(title="PRIMARY SERVERS", box=box.ROUNDED)
+    overview.add_column("SERVICE", style="accent")
+    overview.add_column("PRIMARY")
+    overview.add_column("OVERVIEW")
+    if primary_ssh is None:
+        ssh_name = "Not configured"
+        ssh_details = "Add a server profile to get started"
+    else:
+        ssh_name = primary_ssh.alias
+        ssh_details = f"{primary_ssh.host}:{primary_ssh.port} | {len(settings.servers)} profile(s)"
+    overview.add_row("SSH", ssh_name, ssh_details)
+
+    minecraft = settings.minecraft
+    if minecraft.host:
+        minecraft_name = f"{minecraft.host}:{minecraft.status_port}"
+        minecraft_details = "Configured; live status on request"
+    else:
+        minecraft_name = "Not configured"
+        minecraft_details = "Set [minecraft].host to add a Minecraft server"
+    overview.add_row("Minecraft", minecraft_name, minecraft_details)
+    console.print(overview)
+
+    config_path = ctx.obj.get("config_file") or default_config_path()
+    console.print(f"[muted]Configuration: {safe_terminal_text(str(config_path))}[/]")
+
+
 def interactive_menu(ctx: typer.Context) -> None:
     """Run the keyboard-oriented top-level menu when no subcommand is supplied."""
     choices = {
@@ -1431,63 +1831,86 @@ def interactive_menu(ctx: typer.Context) -> None:
         "12": "Settings",
         "13": "Performance history",
         "14": "Remote command",
+        "15": "Minecraft server status",
+        "16": "Minecraft RCON console",
+        "17": "Minecraft command",
         "0": "Exit",
+        "q": "Exit",
+    }
+    categories = {
+        "MONITORING": ("1", "11", "13"),
+        "SSH SERVERS": ("2", "3", "4", "10", "14"),
+        "SYSTEM TOOLS": ("5", "6", "7", "8", "9", "12"),
+        "MINECRAFT": ("15", "16", "17"),
+        "EXIT": ("0", "q"),
     }
     while True:
-        console.print()
-        menu = Table(title="SERVERSCOPE / CONTROL CENTER", box=box.DOUBLE)
-        menu.add_column("KEY", style="accent", justify="right")
-        menu.add_column("DESTINATION")
-        for key, label in choices.items():
-            _add_text_row(menu, key, label)
-        console.print(menu)
-        choice = Prompt.ask("Select", choices=list(choices), default="1")
-        if choice == "0":
-            return
-        if choice == "2":
-            list_servers(ctx)
-            continue
-        if choice == "3":
-            add_server(
-                ctx,
-                alias=Prompt.ask("Alias"),
-                host=Prompt.ask("Host or IP"),
-                user=Prompt.ask("SSH user"),
-                port=Prompt.ask("SSH port", default="22"),
-                auth_method=Prompt.ask(
-                    "Authentication", choices=("key", "agent", "password"), default="key"
-                ),
-                key_path=None,
-            )
-            continue
-        if choice == "12":
-            settings = _load_settings(ctx)
-            table = Table(title="LOCAL SETTINGS", box=box.ROUNDED)
-            table.add_column("SECTION", style="accent")
-            table.add_column("VALUE")
-            _add_text_row(
-                table,
-                "Refresh interval",
-                f"{settings.general.refresh_interval:g}s",
-            )
-            _add_text_row(table, "Theme", settings.general.theme)
-            _add_text_row(table, "Servers", len(settings.servers))
-            _add_text_row(table, "SSH command timeout", f"{settings.ssh.command_timeout:g}s")
-            console.print(table)
-            continue
-
-        settings = _load_settings(ctx)
-        if not settings.servers:
-            console.print("[warning]Add a server profile before using remote features.[/]")
-            continue
-        server = Prompt.ask(
-            "Server",
-            choices=sorted(settings.servers),
-            default=settings.general.default_server
-            if settings.general.default_server in settings.servers
-            else sorted(settings.servers)[0],
-        )
         try:
+            console.print()
+            _render_main_dashboard(ctx)
+            menu = Table(title="SERVERSCOPE / MAIN MENU", box=box.DOUBLE)
+            menu.add_column("CATEGORY", style="muted")
+            menu.add_column("KEY", style="accent", justify="right")
+            menu.add_column("DESTINATION")
+            for category, keys in categories.items():
+                for key in keys:
+                    menu.add_row(category, key, choices[key])
+            console.print(menu)
+            choice = Prompt.ask("Select", choices=list(choices), default="1")
+            if choice in {"0", "q"}:
+                return
+            if choice == "15":
+                minecraft_status(ctx)
+                continue
+            if choice == "16":
+                minecraft_console(ctx)
+                continue
+            if choice == "17":
+                minecraft_command(ctx, Prompt.ask("Minecraft command"))
+                continue
+            if choice == "2":
+                list_servers(ctx)
+                continue
+            if choice == "3":
+                add_server(
+                    ctx,
+                    alias=Prompt.ask("Alias"),
+                    host=Prompt.ask("Host or IP"),
+                    user=Prompt.ask("SSH user"),
+                    port=Prompt.ask("SSH port", default="22"),
+                    auth_method=Prompt.ask(
+                        "Authentication", choices=("key", "agent", "password"), default="key"
+                    ),
+                    key_path=None,
+                )
+                continue
+            if choice == "12":
+                settings = _load_settings(ctx)
+                table = Table(title="LOCAL SETTINGS", box=box.ROUNDED)
+                table.add_column("SECTION", style="accent")
+                table.add_column("VALUE")
+                _add_text_row(
+                    table,
+                    "Refresh interval",
+                    f"{settings.general.refresh_interval:g}s",
+                )
+                _add_text_row(table, "Theme", settings.general.theme)
+                _add_text_row(table, "Servers", len(settings.servers))
+                _add_text_row(table, "SSH command timeout", f"{settings.ssh.command_timeout:g}s")
+                console.print(table)
+                continue
+
+            settings = _load_settings(ctx)
+            if not settings.servers:
+                console.print("[warning]Add a server profile before using remote features.[/]")
+                continue
+            server = Prompt.ask(
+                "Server",
+                choices=sorted(settings.servers),
+                default=settings.general.default_server
+                if settings.general.default_server in settings.servers
+                else sorted(settings.servers)[0],
+            )
             if choice == "1":
                 monitor(ctx, server, None)
             elif choice == "4":
@@ -1520,3 +1943,9 @@ def interactive_menu(ctx: typer.Context) -> None:
                 )
         except typer.Abort:
             console.print("[muted]Operation cancelled.[/]")
+        except KeyboardInterrupt:
+            console.print("\n[muted]Exit requested. Goodbye.[/] ")
+            return
+        except EOFError:
+            console.print("\n[muted]Input closed. Goodbye.[/] ")
+            return

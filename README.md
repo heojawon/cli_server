@@ -32,8 +32,10 @@ provided with `--actions PATH`. PyInstaller builds are platform-specific, so
 run the build script on Windows for a Windows executable.
 
 Running `serverscope` with no arguments opens the interactive control-center
-menu. `config/settings.toml` and `config/actions.toml` are example files; user
-settings are stored in the platform's configuration directory.
+dashboard. On first use, ServerScope creates the per-user configuration file
+and loads it on startup. The dashboard shows the configured primary SSH and
+Minecraft servers without making network requests; live status is checked only
+when requested. `config/settings.toml` and `config/actions.toml` are examples.
 
 ## First connection
 
@@ -65,6 +67,9 @@ uv run serverscope network interfaces home
 uv run serverscope network ports home
 uv run serverscope docker ps home
 uv run serverscope action list
+uv run serverscope minecraft status
+uv run serverscope minecraft command "say Hello"
+uv run serverscope minecraft console
 uv run serverscope exec home "uptime"
 uv run serverscope shell home
 ```

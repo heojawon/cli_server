@@ -2,12 +2,21 @@
 refresh_interval = 2
 theme = "dark"
 log_level = "INFO"
+# Optional SSH profile alias to show and select as the primary server.
+# default_server = "home"
 
 [ssh]
 connect_timeout = 10
 command_timeout = 30
 keepalive_interval = 30
 max_retries = 2
+
+[minecraft]
+host = "play.example.net"
+status_port = 25565
+rcon_port = 25575
+timeout = 5.0
+rcon_password_env = "MINECRAFT_RCON_PASSWORD"
 
 [monitoring]
 enabled = true

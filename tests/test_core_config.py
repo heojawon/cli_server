@@ -14,6 +14,7 @@ from serverscope.core.exceptions import (
 from serverscope.core.models import (
     AuthMethod,
     MetricValue,
+    MinecraftSettings,
     ServerProfile,
     ServerSnapshot,
     Settings,
@@ -22,6 +23,38 @@ from serverscope.core.models import (
 
 
 class CoreConfigTests(unittest.TestCase):
+    def test_minecraft_settings_defaults_and_validation(self) -> None:
+        minecraft = MinecraftSettings()
+        self.assertIsNone(minecraft.host)
+        self.assertEqual(minecraft.status_port, 25565)
+        self.assertEqual(minecraft.rcon_port, 25575)
+        self.assertEqual(minecraft.timeout, 5.0)
+        self.assertIsNone(minecraft.rcon_password_env)
+
+        configured = MinecraftSettings(
+            host="minecraft.example",
+            status_port=25565,
+            rcon_port=25575,
+            timeout=3.5,
+            rcon_password_env="MINECRAFT_RCON_PASSWORD",
+        )
+        self.assertEqual(configured.host, "minecraft.example")
+
+        for invalid in (
+            {"host": "  "},
+            {"host": "minecraft.example/path"},
+            {"status_port": 0},
+            {"status_port": 65536},
+            {"rcon_port": 0},
+            {"timeout": 0},
+            {"rcon_password_env": "1INVALID"},
+            {"rcon_password_env": "INVALID-NAME"},
+            {"rcon_password_env": " "},
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValidationError):
+                    MinecraftSettings(**invalid)
+
     def test_settings_validate_profiles_and_defaults(self) -> None:
         settings = Settings(
             servers={
@@ -53,8 +86,17 @@ class CoreConfigTests(unittest.TestCase):
     def test_toml_round_trip_and_restrictive_file_mode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "nested" / "config.toml"
+            secret = "do-not-persist-this-rcon-password"
+            os.environ["MINECRAFT_RCON_PASSWORD"] = secret
             settings = Settings(
                 general={"log_level": "DEBUG"},
+                minecraft={
+                    "host": "minecraft.example",
+                    "status_port": 25565,
+                    "rcon_port": 25575,
+                    "timeout": 3.5,
+                    "rcon_password_env": "MINECRAFT_RCON_PASSWORD",
+                },
                 servers={
                     "prod.eu": {
                         "alias": "prod.eu",
@@ -69,7 +111,14 @@ class CoreConfigTests(unittest.TestCase):
             loaded = load_settings(path)
 
             self.assertEqual(loaded, settings)
-            self.assertNotIn("password", path.read_text(encoding="utf-8").lower())
+            payload = path.read_text(encoding="utf-8")
+            self.assertIn("rcon_password_env", payload)
+            self.assertIn("MINECRAFT_RCON_PASSWORD", payload)
+            self.assertNotIn(secret, payload)
+            self.assertNotIn("rcon_password =", payload)
+            with self.assertRaises(ValidationError):
+                MinecraftSettings(rcon_password=secret)
+            del os.environ["MINECRAFT_RCON_PASSWORD"]
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 

@@ -88,6 +88,7 @@ def _toml_document(settings: Settings) -> str:
     sections = (
         ("general", settings.general.model_dump(mode="python", exclude_none=True)),
         ("ssh", settings.ssh.model_dump(mode="python", exclude_none=True)),
+        ("minecraft", settings.minecraft.model_dump(mode="python", exclude_none=True)),
         ("monitoring", settings.monitoring.model_dump(mode="python", exclude_none=True)),
     )
     for name, values in sections:

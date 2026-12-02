@@ -31,9 +31,14 @@ uv sync --extra dev
 uv run serverscope --help
 ```
 
-Running `uv run serverscope` without a command opens the interactive control
-center. Press `0` to exit. You can also use commands directly in scripts or
-from a terminal.
+Running `uv run serverscope` without a command opens the interactive dashboard.
+On first use it creates the per-user config file; later launches detect and load
+that same file. The dashboard shows your primary SSH profile and Minecraft
+server from config without probing the network, so startup stays fast. Use the
+displayed config path to edit server details. Set `[general].default_server` to
+choose the primary SSH profile; the first added SSH profile becomes the default.
+Minecraft status is queried only when you choose its status action. Press `0`
+or `q` to exit. You can also use commands directly from a terminal or scripts.
 
 ## Add a server and verify its identity
 
@@ -139,6 +144,61 @@ uv run serverscope docker logs home CONTAINER_ID --tail 100
 Docker must be available to the SSH user on the remote host. If it is missing
 or the user lacks permission, the command reports the feature as unavailable.
 
+### Query Minecraft server status
+
+Configure the Java Edition server separately from SSH server profiles:
+
+```toml
+[minecraft]
+host = "play.example.net"
+status_port = 25565
+rcon_port = 25575
+timeout = 5.0
+# Optional: the name of an environment variable containing the RCON password.
+rcon_password_env = "MINECRAFT_RCON_PASSWORD"
+```
+
+Then query the status endpoint:
+
+```bash
+uv run serverscope minecraft status
+```
+
+The command prints the configured host, online and maximum player counts, and
+available sample player names. It reports a missing host, connection failure,
+timeout, or malformed server response explicitly. RCON management commands use
+the separate `rcon_port` setting.
+
+Enable RCON in `server.properties` with `enable-rcon=true`, a port, and a
+password. Keep the password outside the ServerScope TOML file: configure
+`rcon_password_env` with the name of an environment variable and export that
+variable before running RCON commands. For example:
+
+```powershell
+$env:MINECRAFT_RCON_PASSWORD = "use-a-secret-value"
+uv run serverscope minecraft status
+uv run serverscope minecraft command "say Server maintenance in 5 minutes"
+uv run serverscope minecraft kick Alex_1 "maintenance"
+uv run serverscope minecraft whitelist add Steve
+uv run serverscope minecraft whitelist list
+uv run serverscope minecraft save-all
+uv run serverscope minecraft stop --yes
+```
+
+RCON commands are sent directly to the server; no local shell is invoked.
+Player names must contain 3-16 ASCII letters, digits, or underscores.
+Stopping a server requires confirmation unless `--yes` (`-y`) is supplied.
+
+For repeated commands, open one authenticated session:
+
+```bash
+uv run serverscope minecraft console
+```
+
+Enter `quit`, `q`, or `0` to exit. Ctrl+C and EOF also close the console cleanly.
+The RCON password is read only from the configured environment variable and is
+never written by ServerScope or printed in command output.
+
 ### Open a shell or run a command
 
 ```bash
@@ -200,7 +260,7 @@ The default configuration file is platform-specific:
 - Linux and other Unix-like systems: `$XDG_CONFIG_HOME/serverscope/config.toml`,
   or `~/.config/serverscope/config.toml` when `XDG_CONFIG_HOME` is unset
 
-The TOML file supports `[general]`, `[ssh]`, `[monitoring]`, and
+The TOML file supports `[general]`, `[ssh]`, `[minecraft]`, `[monitoring]`, and
 `[servers.<alias>]` sections. For example:
 
 ```toml
@@ -208,12 +268,20 @@ The TOML file supports `[general]`, `[ssh]`, `[monitoring]`, and
 refresh_interval = 2
 theme = "dark"
 log_level = "INFO"
+default_server = "home"
 
 [ssh]
 connect_timeout = 10
 command_timeout = 30
 keepalive_interval = 30
 max_retries = 2
+
+[minecraft]
+host = "play.example.net"
+status_port = 25565
+rcon_port = 25575
+timeout = 5.0
+rcon_password_env = "MINECRAFT_RCON_PASSWORD"
 
 [monitoring]
 enabled = true
